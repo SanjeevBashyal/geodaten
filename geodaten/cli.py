@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         command = subparsers.add_parser(name, help=help_text)
         _add_request_arguments(command)
-    subparsers.add_parser("doctor", help="check runtime programs and optional dependencies")
+    subparsers.add_parser("doctor", help="check required programs and dependencies")
     subparsers.add_parser("tui", help="open the Textual terminal interface")
     subparsers.add_parser("gui", help="open the QtPy graphical interface")
     return parser
@@ -202,10 +202,6 @@ def _module_available(name: str) -> bool:
 
 
 def _doctor() -> int:
-
-    qt_binding = any(
-        _module_available(name) for name in ("PySide6", "PyQt6", "PySide2", "PyQt5")
-    )
     checks = {
         "gdalinfo": shutil.which("gdalinfo") is not None,
         "gdal_translate": shutil.which("gdal_translate") is not None,
@@ -217,30 +213,18 @@ def _doctor() -> int:
         "rasterio": _module_available("rasterio"),
         "pyproj": _module_available("pyproj"),
         "netCDF4": _module_available("netCDF4"),
-        "remotezip [zenodo]": _module_available("remotezip"),
-        "earthaccess [earthdata]": _module_available("earthaccess"),
-        "boto3 [cdse]": _module_available("boto3"),
-        "xarray + zarr + fsspec [arco]": all(
+        "remotezip": _module_available("remotezip"),
+        "earthaccess": _module_available("earthaccess"),
+        "boto3": _module_available("boto3"),
+        "xarray + zarr + fsspec": all(
             _module_available(name) for name in ("xarray", "zarr", "fsspec")
         ),
-        "textual [tui]": _module_available("textual"),
-        "qtpy + Qt binding [gui]": _module_available("qtpy") and qt_binding,
+        "textual": _module_available("textual"),
+        "qtpy + PySide6": _module_available("qtpy") and _module_available("PySide6"),
     }
     for name, available in checks.items():
         print(f"{'ok' if available else 'missing':7} {name}")
-    required = (
-        "gdalinfo",
-        "gdal_translate",
-        "gdalbuildvrt",
-        "gdalwarp",
-        "ogrinfo",
-        "ogr2ogr",
-        "requests",
-        "rasterio",
-        "pyproj",
-        "netCDF4",
-    )
-    return 0 if all(checks[name] for name in required) else 1
+    return 0 if all(checks.values()) else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -261,7 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 from geodaten.tui.app import main as tui_main
             except ImportError as exc:
                 raise GeodatenError(
-                    "The terminal interface is unavailable; install geodaten[tui]"
+                    "The terminal interface is unavailable; reinstall geodaten"
                 ) from exc
 
             return tui_main()
@@ -270,7 +254,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 from geodaten.gui.app import main as gui_main
             except ImportError as exc:
                 raise GeodatenError(
-                    "The graphical interface is unavailable; install geodaten[gui-pyside6]"
+                    "The graphical interface is unavailable; reinstall geodaten"
                 ) from exc
 
             return gui_main()

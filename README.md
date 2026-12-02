@@ -36,24 +36,13 @@ Run `geodaten info DATASET` for its variables, provider options, credential envi
 
 ## Installation
 
-Python 3.12 or newer and the GDAL command-line programs (`gdalinfo`, `gdal_translate`, `gdalbuildvrt`, and `gdalwarp`) are required. Install the core package from this checkout with:
+Python 3.12 or newer and the GDAL command-line programs (`gdalinfo`, `gdal_translate`, `gdalbuildvrt`, `gdalwarp`, `ogrinfo`, and `ogr2ogr`) are required. Install the complete package from this checkout with:
 
 ```bash
 python -m pip install -e .
 ```
 
-Install only the adapters and interfaces you use:
-
-```bash
-python -m pip install -e ".[zenodo]"       # GLC_FCS30D and GIMMS
-python -m pip install -e ".[earthdata]"    # MODIS
-python -m pip install -e ".[cdse]"         # Copernicus LAI
-python -m pip install -e ".[arco]"         # ERA5-Land, CHIRPS, and CHIRTS Zarr
-python -m pip install -e ".[tui]"
-python -m pip install -e ".[gui-pyside6]"
-```
-
-For every optional adapter and interface, use `python -m pip install -e ".[all,gui-pyside6]"`. Check the current machine with `geodaten doctor`.
+This installs every dataset adapter plus the CLI, TUI, and PySide6 GUI. Check the current machine and external GDAL programs with `geodaten doctor`.
 
 ## CLI
 
@@ -136,7 +125,7 @@ geodaten-tui
 geodaten-gui
 ```
 
-Both interfaces collect the dataset, variables, WGS84 extent, dates, output format/directory, provider options, and user credentials. The CLI and TUI also expose the provider worker hint; the GUI uses the safe package default. The GUI controller uses QtPy and loads the packaged Qt Designer file at `geodaten/gui/download.ui`; the `gui-pyside6` extra supplies the default Qt binding.
+Both interfaces collect the dataset, variables, WGS84 extent, dates, output format/directory, provider options, and user credentials. The CLI and TUI also expose the provider worker hint; the GUI uses the safe package default. The GUI controller uses QtPy with PySide6 and loads the packaged Qt Designer file at `geodaten/gui/download.ui`.
 
 The GUI remembers its inputs. Starting a plan or download and closing the window both write `geodaten.json` to `$XDG_CONFIG_HOME/geodaten/` (`~/.config/geodaten/` by default, or wherever `GEODATEN_STATE` points), and the next launch restores the group, dataset, variables, extent, dates, format, output directory, and provider options. Variables, options, and credentials are kept per dataset, so switching datasets and coming back preserves each one's selections.
 

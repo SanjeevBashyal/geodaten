@@ -99,10 +99,10 @@ class Provider(ABC):
         }
 
 
-def require_module(module: str, extra: str) -> Any:
+def require_module(module: str, _feature: str) -> Any:
     try:
         return import_module(module)
     except Exception as exc:
         raise DependencyError(
-            f"Optional dependency {module!r} is required; install geodaten[{extra}]"
+            f"Required dependency {module!r} is unavailable; reinstall geodaten"
         ) from exc

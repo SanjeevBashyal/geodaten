@@ -14,7 +14,7 @@ class AuthenticationError(GeodatenError):
 
 
 class DependencyError(GeodatenError):
-    """An optional Python package or external program is missing."""
+    """A required Python package or external program is missing."""
 
 
 class DownloadError(GeodatenError):

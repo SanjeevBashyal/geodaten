@@ -165,7 +165,7 @@ def test_credentials_preserve_user_value_and_ignore_none(monkeypatch) -> None:
     }
 
 
-def test_optional_dependency_check_imports_the_module(monkeypatch) -> None:
+def test_required_dependency_check_imports_the_module(monkeypatch) -> None:
     monkeypatch.setattr(base_module, "import_module", lambda _name: object())
     assert base_module.require_module("working", "extra") is not None
 
@@ -173,7 +173,7 @@ def test_optional_dependency_check_imports_the_module(monkeypatch) -> None:
         raise ImportError("broken transitive dependency")
 
     monkeypatch.setattr(base_module, "import_module", fail)
-    with pytest.raises(DependencyError, match=r"geodaten\[extra\]"):
+    with pytest.raises(DependencyError, match="reinstall geodaten"):
         base_module.require_module("broken", "extra")
 
 
