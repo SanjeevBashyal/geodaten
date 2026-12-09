@@ -23,10 +23,12 @@ dependencies = [
     "boto3>=1.34,<1.43.118",
     "earthaccess>=0.18",
     "fsspec[http]>=2024.2",
+    "intake-esgf>=2026.11.29",
     "netCDF4>=1.6.5",
     "numpy>=1.26",
     "pyproj>=3.6",
     "PySide6>=6.7",
+    "py-multihash>=3,<4",
     "qtpy>=2.4",
     "rasterio>=1.3.9",
     "remotezip>=0.12",
@@ -61,6 +63,7 @@ version = { attr = "geodaten._version.__version__" }
 
 [tool.setuptools.package-data]
 "geodaten.gui" = ["*.ui"]
+"geodaten.downloader" = ["data/*.json"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"

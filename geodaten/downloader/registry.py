@@ -23,6 +23,7 @@ _BUILTINS: dict[str, tuple[str, str]] = {
     "chirps": ("geodaten.downloader.chc_climate", "ChirpsProvider"),
     "chirts_era5": ("geodaten.downloader.chc_climate", "ChirtsEra5Provider"),
     "nex_gddp_cmip6": ("geodaten.downloader.nex_gddp_cmip6", "NexGddpProvider"),
+    "cmip6_esgf": ("geodaten.downloader.cmip6_esgf", "Cmip6EsgfProvider"),
     "sentinel2": ("geodaten.downloader.stac_imagery", "Sentinel2Provider"),
     "landsat9": ("geodaten.downloader.stac_imagery", "Landsat9Provider"),
 }

@@ -105,8 +105,15 @@
           </widget>
          </item>
          <item>
-          <widget class="QWidget" name="variableHostWidget" native="true">
-           <layout class="QGridLayout" name="variableLayout"/>
+          <widget class="QScrollArea" name="variableScrollArea">
+           <property name="maximumSize">
+            <size><width>16777215</width><height>320</height></size>
+           </property>
+           <property name="widgetResizable"><bool>true</bool></property>
+           <property name="frameShape"><enum>QFrame::NoFrame</enum></property>
+           <widget class="QWidget" name="variableHostWidget">
+            <layout class="QGridLayout" name="variableLayout"/>
+           </widget>
           </widget>
          </item>
         </layout>

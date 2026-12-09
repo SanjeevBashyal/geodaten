@@ -66,6 +66,7 @@ class GeodatenTui(App[None]):
                     classes="field",
                 )
             yield from self._input_row("Variables", "variables", specs[0].variables[0].id)
+            yield Button("List variables", id="list-variables")
             with Horizontal(classes="row"):
                 yield Label("BBox W S E N", classes="field-label")
                 yield Input("-180 -60 180 90", id="bbox", classes="field")
@@ -197,6 +198,19 @@ class GeodatenTui(App[None]):
         if event.button.id == "cancel":
             self.cancel_token.cancel()
             return
+        if event.button.id == "list-variables":
+            dataset = str(self.query_one("#dataset", Select).value)
+            spec = get_provider(dataset).spec
+            try:
+                options = parse_provider_options(
+                    [v.strip() for v in self.query_one("#options", Input).value.split(";") if v.strip()],
+                    spec.options,
+                )
+            except ValueError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            self._list_variables(dataset, options)
+            return
         try:
             request = self._request()
         except Exception as exc:
@@ -209,6 +223,19 @@ class GeodatenTui(App[None]):
             self.cancel_token = CancellationToken()
             self._set_running(True, cancellable=True)
             self._download_worker(request)
+
+    @work(thread=True, exclusive=True, group="variable-catalogue")
+    def _list_variables(self, dataset: str, options: dict[str, Any]) -> None:
+        try:
+            variables = get_provider(dataset).available_variables(options)
+            message = "Variables: " + ", ".join(
+                f"{v.title} ({v.id})" if v.title != v.id else v.id for v in variables
+            )
+            if get_provider(dataset).spec.variable_note:
+                message += "\n" + get_provider(dataset).spec.variable_note
+        except Exception as exc:
+            message = str(exc)
+        self.call_from_thread(lambda: self.query_one("#log", Log).write_line(message))
 
     def _set_running(self, running: bool, *, cancellable: bool = False) -> None:
         self.query_one("#plan", Button).disabled = running

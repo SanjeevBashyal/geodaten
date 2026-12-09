@@ -83,6 +83,7 @@ def test_dataset_specs_match_the_designer_groups() -> None:
         "chirps": "Climate",
         "chirts_era5": "Climate",
         "nex_gddp_cmip6": "Climate",
+        "cmip6_esgf": "Climate",
         "sentinel2": "Imagery",
         "landsat9": "Imagery",
     }
@@ -105,7 +106,7 @@ def test_every_dataset_group_exists_in_the_designer_form() -> None:
 def test_qt_controller_filters_datasets_and_builds_requests(monkeypatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     try:
-        from qtpy.QtWidgets import QApplication
+        from qtpy.QtWidgets import QApplication, QComboBox
 
         from geodaten.gui.app import DownloadWindow, ProviderOptionsDialog
         from geodaten.downloader.registry import get_provider
@@ -132,7 +133,7 @@ def test_qt_controller_filters_datasets_and_builds_requests(monkeypatch) -> None
         assert tuple(
             window.datasetCombo.itemData(index)
             for index in range(window.datasetCombo.count())
-        ) == ("era5_land", "chirps", "chirts_era5", "nex_gddp_cmip6")
+        ) == ("era5_land", "chirps", "chirts_era5", "nex_gddp_cmip6", "cmip6_esgf")
         assert window.groupBox_temporalExtent.isEnabled()
         assert window.dateEdit_startDate.text() == "Earliest"
         assert window.dateEdit_endDate.text() == "Latest"
@@ -155,6 +156,8 @@ def test_qt_controller_filters_datasets_and_builds_requests(monkeypatch) -> None
 
         options = ProviderOptionsDialog(get_provider("nex_gddp_cmip6").spec, {})
         assert options._read() == {}
+        assert isinstance(options._controls["model"], QComboBox)
+        assert options._controls["model"].count() == 35
         options._controls["horizontal_stride"].setText("2")
         assert options._read() == {"horizontal_stride": 2}
         options.close()
@@ -203,5 +206,32 @@ def test_textual_form_mounts_dynamic_masked_credentials(monkeypatch) -> None:
         async with application.run_test(size=(100, 50)):
             assert application.query_one("#dataset", Select).value == "example"
             assert application.query_one("#credential--token", Input).password
+
+    asyncio.run(run())
+
+
+def test_tui_can_list_all_dynamic_variables(monkeypatch) -> None:
+    pytest.importorskip("textual")
+    from textual.widgets import Log
+    import geodaten.tui.app as tui
+
+    spec = DatasetSpec(
+        id="example", title="Example", summary="Example",
+        variables=(VariableSpec("tas", "Temperature"),), dynamic_variables=True,
+    )
+    provider = SimpleNamespace(spec=spec, available_variables=lambda _options: (
+        VariableSpec("tas", "Temperature"), VariableSpec("mrro", "Runoff"),
+    ))
+    monkeypatch.setattr(tui, "provider_specs", lambda: (spec,))
+    monkeypatch.setattr(tui, "get_provider", lambda _identifier: provider)
+    messages = []
+    monkeypatch.setattr(Log, "write_line", lambda _self, message, **_kw: messages.append(str(message)))
+
+    async def run():
+        application = tui.GeodatenTui()
+        async with application.run_test(size=(100, 60)):
+            worker = application._list_variables("example", {})
+            await worker.wait()
+            assert "Variables: Temperature (tas), Runoff (mrro)" in messages
 
     asyncio.run(run())

@@ -7,7 +7,7 @@ import getpass
 import json
 import shutil
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Sequence
@@ -128,6 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("datasets", help="list available datasets")
     info = subparsers.add_parser("info", help="show variables, options, and authentication")
     info.add_argument("dataset", choices=provider_ids())
+    info.add_argument("-O", "--option", action="append", default=[], metavar="KEY=VALUE")
     for name, help_text in (
         ("plan", "validate and summarize without downloading payloads"),
         ("download", "download and write the requested output"),
@@ -216,6 +217,7 @@ def _doctor() -> int:
         "remotezip": _module_available("remotezip"),
         "earthaccess": _module_available("earthaccess"),
         "boto3": _module_available("boto3"),
+        "intake_esgf": _module_available("intake_esgf"),
         "xarray + zarr + fsspec": all(
             _module_available(name) for name in ("xarray", "zarr", "fsspec")
         ),
@@ -236,7 +238,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{spec.id:20} {auth:16} {spec.title}")
             return 0
         if args.command == "info":
-            print(json.dumps(asdict(get_provider(args.dataset).spec), indent=2, default=str))
+            provider = get_provider(args.dataset)
+            spec = provider.spec
+            options = parse_provider_options(args.option, spec.options)
+            spec = replace(spec, variables=provider.available_variables(options))
+            print(json.dumps(asdict(spec), indent=2, default=str))
             return 0
         if args.command == "doctor":
             return _doctor()

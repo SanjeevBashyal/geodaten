@@ -126,6 +126,7 @@ class OptionSpec:
     required: bool = False
     multiple: bool = False
     description: str = ""
+    allow_custom: bool = False
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,8 @@ class DatasetSpec:
     citation: str = ""
     license: str = ""
     group: str = ""
+    dynamic_variables: bool = False
+    variable_note: str = ""
 
     @property
     def variable_ids(self) -> tuple[str, ...]:

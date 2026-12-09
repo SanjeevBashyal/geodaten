@@ -6,7 +6,7 @@ import calendar
 import math
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -174,25 +174,34 @@ def _missing_summary(missing: np.ndarray) -> str:
     return ", ".join(labels) + suffix
 
 
-def iter_month_blocks(
+def iter_time_blocks(
     times: np.ndarray,
     cells: int,
     *,
+    period: str,
     maximum_bytes: int = MAX_READ_BLOCK_BYTES,
 ) -> Iterator[np.ndarray]:
-    """Yield calendar-month selections, splitting only to bound decoded memory."""
+    """Yield calendar periods, splitting only to bound decoded memory."""
 
     bytes_per_step = max(1, int(cells) * np.dtype("float32").itemsize)
     maximum_steps = max(1, int(maximum_bytes) // bytes_per_step)
-    months = times.astype("datetime64[M]")
+    if period not in {"month", "year"}:
+        raise ValueError("period must be 'month' or 'year'")
+    periods = times.astype("datetime64[M]" if period == "month" else "datetime64[Y]")
     start = 0
     while start < times.size:
         end = start + 1
-        while end < times.size and months[end] == months[start]:
+        while end < times.size and periods[end] == periods[start]:
             end += 1
         for block_start in range(start, end, maximum_steps):
             yield times[block_start : min(end, block_start + maximum_steps)]
         start = end
+
+
+def _contiguous_indexer(indices: np.ndarray) -> slice | np.ndarray:
+    if indices.size and (indices.size == 1 or np.all(np.diff(indices) == 1)):
+        return slice(int(indices[0]), int(indices[-1]) + 1)
+    return indices
 
 
 def _regular(values: np.ndarray, name: str) -> float:
@@ -249,7 +258,7 @@ class Era5LandProvider(Provider):
                 "Zarr chunking",
                 default="auto",
                 choices=("auto", "geo", "time"),
-                description="Auto uses time chunks for the provider's monthly retrieval blocks.",
+                description="Auto compares the requested spatial and temporal fractions.",
             ),
         ),
         source_url="https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land?tab=analysis_ready_data",
@@ -265,7 +274,16 @@ class Era5LandProvider(Provider):
 
     def _chunking(self, request: DownloadRequest) -> str:
         value = str(self.option(request, "chunking"))
-        return "time" if value == "auto" else value
+        return value
+
+    @staticmethod
+    def _auto_chunking(selection: Selection, source_cells: int, source_steps: int) -> str:
+        spatial_fraction = selection.latitudes.size * selection.longitudes.size / source_cells
+        temporal_span = (
+            int((selection.times[-1] - selection.times[0]) / np.timedelta64(1, "h")) + 1
+        )
+        temporal_fraction = min(source_steps, temporal_span) / source_steps
+        return "geo" if spatial_fraction <= temporal_fraction else "time"
 
     def validate(self, request: DownloadRequest) -> None:
         super().validate(request)
@@ -313,13 +331,14 @@ class Era5LandProvider(Provider):
     def _selection(self, request: DownloadRequest) -> Selection:
         assert request.time is not None
         api_key = resolve_cds_api_key(request.credentials)
-        chunking = self._chunking(request)
+        requested_chunking = self._chunking(request)
+        metadata_chunking = "time" if requested_chunking == "auto" else requested_chunking
         groups = tuple(dict.fromkeys(GROUP_BY_VARIABLE[name] for name in request.variables))
         available: np.ndarray | None = None
         latitudes: np.ndarray | None = None
         longitudes: np.ndarray | None = None
         for group in groups:
-            dataset = self._open_dataset(store_url(group, chunking), api_key)
+            dataset = self._open_dataset(store_url(group, metadata_chunking), api_key)
             try:
                 missing_variables = [
                     name
@@ -406,17 +425,27 @@ class Era5LandProvider(Provider):
         ) = self._spatial_indices(request, latitudes, longitudes)
         _regular(output_latitudes, "selected latitude")
         _regular(output_longitudes, "selected longitude")
-        return Selection(
+        selection = Selection(
             times=selected,
             latitudes=output_latitudes,
             longitudes=output_longitudes,
             latitude_indices=latitude_indices,
             longitude_parts=longitude_parts,
-            chunking=chunking,
+            chunking=metadata_chunking,
             coverage_start=coverage_start,
             coverage_end=coverage_end,
             warnings=warnings,
         )
+        if requested_chunking == "auto":
+            selection = replace(
+                selection,
+                chunking=self._auto_chunking(
+                    selection,
+                    latitudes.size * longitudes.size,
+                    available.size,
+                ),
+            )
+        return selection
 
     def plan(self, request: DownloadRequest) -> DownloadPlan:
         self.validate(request)
@@ -425,7 +454,15 @@ class Era5LandProvider(Provider):
         self._resolved[request.fingerprint] = (time.monotonic(), selection)
         cells = selection.latitudes.size * selection.longitudes.size
         days = np.unique(selection.times.astype("datetime64[D]")).size
-        read_blocks = sum(1 for _ in iter_month_blocks(selection.times, cells))
+        read_period = "year" if selection.chunking == "geo" else "month"
+        read_blocks = sum(
+            1
+            for _ in iter_time_blocks(
+                selection.times,
+                cells,
+                period=read_period,
+            )
+        )
         return DownloadPlan(
             dataset=self.spec.id,
             period_count=int(days),
@@ -437,7 +474,8 @@ class Era5LandProvider(Provider):
                     np.datetime_as_string(selection.coverage_end, unit="h"),
                 ],
                 "hourly_steps": int(selection.times.size),
-                "monthly_read_blocks_per_variable": read_blocks,
+                "read_period": read_period,
+                "read_blocks_per_variable": read_blocks,
                 "maximum_decoded_block_bytes": MAX_READ_BLOCK_BYTES,
                 "grid_shape": [int(selection.latitudes.size), int(selection.longitudes.size)],
                 "resolution_degrees": 0.1,
@@ -450,7 +488,7 @@ class Era5LandProvider(Provider):
     @staticmethod
     def _read_block(
         variable: Any,
-        time_indices: np.ndarray,
+        time_indices: slice | np.ndarray,
         latitude_indices: np.ndarray,
         longitude_parts: tuple[np.ndarray, ...],
     ) -> np.ndarray:
@@ -520,9 +558,14 @@ class Era5LandProvider(Provider):
                         _FillValue=NODATA,
                         calendar="proleptic_gregorian",
                         arco_chunking=selection.chunking,
-                        arco_read_block="calendar_month",
                     )
-                    for block in iter_month_blocks(selection.times, cells):
+                    read_period = "year" if selection.chunking == "geo" else "month"
+                    attrs["arco_read_block"] = f"calendar_{read_period}"
+                    for block in iter_time_blocks(
+                        selection.times,
+                        cells,
+                        period=read_period,
+                    ):
                         cancel.check()
                         time_indices = np.searchsorted(dataset_times, block)
                         if np.any(time_indices >= dataset_times.size) or not np.array_equal(
@@ -534,13 +577,16 @@ class Era5LandProvider(Provider):
                             )
                         first = np.datetime_as_string(block[0], unit="h")
                         last = np.datetime_as_string(block[-1], unit="h")
-                        month = np.datetime_as_string(
-                            block[0].astype("datetime64[M]"), unit="M"
+                        period = np.datetime_as_string(
+                            block[0].astype(
+                                "datetime64[Y]" if read_period == "year" else "datetime64[M]"
+                            ),
+                            unit="Y" if read_period == "year" else "M",
                         )
                         progress(
                             ProgressEvent(
                                 "download",
-                                f"Reading ERA5-Land {name} {month} ({block.size} hours)",
+                                f"Reading ERA5-Land {name} {period} ({block.size} hours)",
                                 current=current + int(block.size),
                                 total=total,
                             )
@@ -548,7 +594,7 @@ class Era5LandProvider(Provider):
                         try:
                             data = self._read_block(
                                 dataset[name],
-                                time_indices,
+                                _contiguous_indexer(time_indices),
                                 selection.latitude_indices,
                                 selection.longitude_parts,
                             )

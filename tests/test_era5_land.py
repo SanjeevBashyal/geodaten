@@ -16,7 +16,8 @@ from geodaten.downloader.arco import open_arco_dataset, resolve_cds_api_key
 from geodaten.downloader.era5_land import (
     GROUP_BY_VARIABLE,
     Era5LandProvider,
-    iter_month_blocks,
+    Selection,
+    iter_time_blocks,
     store_url,
 )
 
@@ -31,7 +32,7 @@ class FakeArray:
         self.selections.append(indices)
         values = self.values
         if "time" in indices:
-            values = values[np.asarray(indices["time"])]
+            values = values[indices["time"]]
         if "latitude" in indices:
             values = values[:, np.asarray(indices["latitude"]), :]
         if "longitude" in indices:
@@ -89,7 +90,10 @@ def request(
 def fake_open(times: tuple[str, ...], opened: list[FakeDataset] | None = None):
     def open_dataset(url: str, _key: str) -> FakeDataset:
         variables = GROUP_BY_VARIABLE["t2m"].variables
-        assert url == store_url(GROUP_BY_VARIABLE["t2m"], "time")
+        assert url in {
+            store_url(GROUP_BY_VARIABLE["t2m"], "time"),
+            store_url(GROUP_BY_VARIABLE["t2m"], "geo"),
+        }
         dataset = FakeDataset(times, variables)
         if opened is not None:
             opened.append(dataset)
@@ -111,27 +115,38 @@ def test_official_group_routes_and_variable_inventory() -> None:
     )
 
 
-def test_month_blocks_follow_calendar_and_memory_ceiling() -> None:
+def test_time_blocks_follow_period_and_memory_ceiling() -> None:
     times = np.asarray(
         ("2020-01-31T23", "2020-02-01T00", "2020-02-01T01"),
         dtype="datetime64[h]",
     )
-    assert [block.size for block in iter_month_blocks(times, cells=1)] == [1, 2]
-    assert [block.size for block in iter_month_blocks(times, cells=1, maximum_bytes=4)] == [
+    assert [
+        block.size for block in iter_time_blocks(times, cells=1, period="month")
+    ] == [1, 2]
+    assert [
+        block.size
+        for block in iter_time_blocks(times, cells=1, period="year", maximum_bytes=4)
+    ] == [
         1,
         1,
         1,
     ]
 
 
-def test_auto_chunking_uses_time_layout_for_monthly_retrieval() -> None:
-    provider = Era5LandProvider()
-    req = request(
-        bbox=BBox(7, 50, 8, 51),
-        start="2020-02",
-        end="2020-02",
+def test_auto_chunking_compares_spatial_and_temporal_fractions() -> None:
+    selection = Selection(
+        times=np.arange("2020-01-01", "2021-01-01", dtype="datetime64[D]"),
+        latitudes=np.arange(10),
+        longitudes=np.arange(10),
+        latitude_indices=np.arange(10),
+        longitude_parts=(np.arange(10),),
+        chunking="time",
+        coverage_start=np.datetime64("1950-01-02T00"),
+        coverage_end=np.datetime64("2020-12-31T23"),
+        warnings=(),
     )
-    assert provider._chunking(req) == "time"
+    assert Era5LandProvider._auto_chunking(selection, 6_000_000, 600_000) == "geo"
+    assert Era5LandProvider._auto_chunking(selection, 100, 600_000) == "time"
 
 
 def test_small_extent_selects_intersecting_era5_cell() -> None:
@@ -216,8 +231,9 @@ def test_plan_uses_live_times_and_reports_missing_strictly(monkeypatch) -> None:
     assert plan.period_count == 1
     assert plan.slice_count == 2
     assert plan.details["grid_shape"] == [3, 5]
-    assert plan.details["chunking"] == "time"
-    assert plan.details["monthly_read_blocks_per_variable"] == 1
+    assert plan.details["chunking"] == "geo"
+    assert plan.details["read_period"] == "year"
+    assert plan.details["read_blocks_per_variable"] == 1
 
     monkeypatch.setattr(provider, "_open_dataset", fake_open(("2020-01-02T00",)))
     with pytest.raises(ConfigurationError, match="2020-01-02T12"):
@@ -227,7 +243,7 @@ def test_plan_uses_live_times_and_reports_missing_strictly(monkeypatch) -> None:
     assert "1 unavailable" in partial.warnings[0]
 
 
-def test_slices_fetch_one_month_block_and_emit_hourly_bands(
+def test_slices_fetch_one_bounded_year_block_and_emit_hourly_bands(
     monkeypatch, tmp_path: Path
 ) -> None:
     provider = Era5LandProvider()
@@ -249,7 +265,7 @@ def test_slices_fetch_one_month_block_and_emit_hourly_bands(
         assert dataset.nodata == -9999.0
     selections = opened[-1]["t2m"].selections
     assert len(selections) == 2  # one selection for each antimeridian segment
-    assert np.array_equal(selections[0]["time"], np.array([0, 1]))
+    assert selections[0]["time"] == slice(0, 2)
     with pytest.raises(StopIteration):
         next(iterator)
     assert not Path(block.source).exists()

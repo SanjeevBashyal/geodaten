@@ -598,6 +598,10 @@ class NetCDFWriter:
                 normalized = _identifier(name, "dimension")
                 prefix_dimensions.append(normalized)
                 prefix_indices.append(self._dimension_index(normalized, value))
+                for key, attribute in item.attrs.get("dimension_attrs", {}).get(name, {}).items():
+                    converted = _attribute(attribute)
+                    if converted is not None:
+                        self.dataset.variables[normalized].setncattr(key, converted)
 
             dimensions = tuple(prefix_dimensions) + ("y", "x")
             variable = self._create_data_variable(item, source, dimensions, bands[0])

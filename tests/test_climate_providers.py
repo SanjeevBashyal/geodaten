@@ -147,7 +147,7 @@ def test_nex_rejects_unsupported_spatial_and_temporal_coverage() -> None:
                 start="2014-12-31",
                 end="2015-01-01",
                 options={
-                    "model": ("ACCESS-CM2",),
+                    "model": "ACCESS-CM2",
                     "scenario": ("historical",),
                     "variant": ("r1i1p1f1",),
                 },
@@ -187,7 +187,7 @@ def test_nex_plan_walks_advertised_catalogs(monkeypatch) -> None:
             start="2014-12-31",
             end="2014-12-31",
             options={
-                "model": ("ACCESS-CM2",),
+                "model": "ACCESS-CM2",
                 "scenario": ("historical",),
                 "variant": ("r1i1p1f1",),
             },

@@ -15,6 +15,7 @@ from geodaten.common.models import (
     DownloadRequest,
     RasterBlock,
     RasterSlice,
+    VariableSpec,
     VectorSlice,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback
@@ -35,7 +36,7 @@ class Provider(ABC):
                 + ", ".join(self.spec.format_ids)
             )
         unknown_variables = sorted(set(request.variables) - set(self.spec.variable_ids))
-        if unknown_variables:
+        if unknown_variables and not self.spec.dynamic_variables:
             raise ConfigurationError(
                 f"Unknown {self.spec.id} variable(s): {', '.join(unknown_variables)}"
             )
@@ -53,7 +54,7 @@ class Provider(ABC):
             value = request.options.get(option.id, option.default)
             if option.required and (value is None or value == "" or value == ()):
                 raise ConfigurationError(f"Option {option.id!r} is required")
-            if option.choices and value is not None:
+            if option.choices and value is not None and not option.allow_custom:
                 values = value if option.multiple and isinstance(value, (tuple, list)) else (value,)
                 invalid = [item for item in values if item not in option.choices]
                 if invalid:
@@ -68,6 +69,16 @@ class Provider(ABC):
             if option.id == name:
                 return option.default
         raise KeyError(name)
+
+    def available_variables(self, options: Mapping[str, Any]) -> tuple[VariableSpec, ...]:
+        """Return selectable variables, optionally discovered from provider options."""
+
+        return self.spec.variables
+
+    def cached_variables(self, options: Mapping[str, Any]) -> tuple[VariableSpec, ...] | None:
+        """Return immediately available choices without doing network I/O."""
+
+        return None if self.spec.dynamic_variables else self.spec.variables
 
     @abstractmethod
     def plan(self, request: DownloadRequest) -> DownloadPlan:

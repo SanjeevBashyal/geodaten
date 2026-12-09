@@ -5,21 +5,25 @@ from __future__ import annotations
 import json
 import os
 import sys
+from textwrap import fill
+from threading import Thread
 from pathlib import Path
 from typing import Any, Mapping
 
 from qtpy import uic
-from qtpy.QtCore import QDate, QObject, QThread, Signal, Slot
+from qtpy.QtCore import QDate, QObject, QThread, Qt, Signal, Slot
 from qtpy.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMainWindow,
     QMessageBox,
@@ -35,6 +39,7 @@ from geodaten.common.models import (
     OptionSpec,
     OutputFormat,
     TimeRange,
+    VariableSpec,
 )
 from geodaten.common.progress import CancellationToken, ProgressEvent
 from geodaten.downloader.registry import get_provider, provider_specs
@@ -70,6 +75,7 @@ def _clear_layout(layout: Any) -> None:
         if item.layout() is not None:
             _clear_layout(item.layout())
         if item.widget() is not None:
+            item.widget().hide()
             item.widget().deleteLater()
 
 
@@ -113,7 +119,7 @@ class ProviderOptionsDialog(QDialog):
                 host = QWidget(self)
                 grid = QGridLayout(host)
                 grid.setContentsMargins(0, 0, 0, 0)
-                selected = set(value or ())
+                selected = {value} if isinstance(value, str) else set(value or ())
                 boxes: list[tuple[QCheckBox, Any]] = []
                 for index, choice in enumerate(option.choices):
                     box = QCheckBox(str(choice), host)
@@ -126,9 +132,17 @@ class ProviderOptionsDialog(QDialog):
                 combo = QComboBox(self)
                 for choice in option.choices:
                     combo.addItem(str(choice), choice)
+                if option.allow_custom:
+                    combo.setEditable(True)
+                    combo.setInsertPolicy(QComboBox.NoInsert)
+                    combo.completer().setCompletionMode(QCompleter.PopupCompletion)
+                    combo.completer().setCaseSensitivity(Qt.CaseInsensitive)
+                    combo.completer().setFilterMode(Qt.MatchContains)
                 selected_index = combo.findData(value)
                 if selected_index >= 0:
                     combo.setCurrentIndex(selected_index)
+                elif option.allow_custom and value is not None:
+                    combo.setEditText(str(value))
                 control = combo
                 form.addRow(option.title, combo)
             elif option.kind == "bool":
@@ -163,7 +177,7 @@ class ProviderOptionsDialog(QDialog):
                 if not value and option.default is None:
                     value = None
             elif option.choices:
-                value = control.currentData()
+                value = control.currentText().strip() if option.allow_custom else control.currentData()
             elif option.kind == "bool":
                 value = control.isChecked()
             else:
@@ -191,6 +205,22 @@ class ProviderOptionsDialog(QDialog):
     @property
     def values(self) -> dict[str, Any]:
         return dict(self._values or {})
+
+
+class VariableWorker(QObject):
+    finished = Signal(str, object, object, str)
+
+    def __init__(self, dataset: str, options: Mapping[str, Any]) -> None:
+        super().__init__()
+        self.dataset = dataset
+        self.options = dict(options)
+
+    def run(self) -> None:
+        try:
+            variables = get_provider(self.dataset).available_variables(self.options)
+            self.finished.emit(self.dataset, self.options, variables, "")
+        except Exception as exc:
+            self.finished.emit(self.dataset, self.options, (), str(exc))
 
 
 class ServiceWorker(QObject):
@@ -227,6 +257,7 @@ class DownloadWindow(QMainWindow):
         uic.loadUi(str(Path(__file__).with_name("download.ui")), self)
         self._specs = provider_specs()
         self.variable_inputs: dict[str, QCheckBox] = {}
+        self._variable_columns = _VARIABLE_COLUMNS
         self.credential_inputs: dict[str, QLineEdit] = {}
         self.provider_options: dict[str, dict[str, Any]] = {}
         # Per-dataset selections survive switching datasets and restarts.
@@ -235,6 +266,8 @@ class DownloadWindow(QMainWindow):
         self._current_dataset: str | None = None
         self.thread: QThread | None = None
         self.worker: ServiceWorker | None = None
+        self._variable_worker: VariableWorker | None = None
+        self._variable_pending: tuple[str, dict[str, Any]] | None = None
         self.token = CancellationToken()
         self._close_after_work = False
         self._running = False
@@ -244,7 +277,15 @@ class DownloadWindow(QMainWindow):
 
         self.optionsButton = QPushButton("Options…", self)
         self.horizontalLayout_dataset.addWidget(self.optionsButton)
+        self.variableFilter = QLineEdit(self)
+        self.variableFilter.setPlaceholderText("Filter variables by identifier or name")
+        self.verticalLayout_2.addWidget(self.variableFilter)
+        self.variableFilter.textChanged.connect(self._filter_variables)
+        self.variableNote = QLabel(self)
+        self.variableNote.setWordWrap(True)
+        self.verticalLayout_2.addWidget(self.variableNote)
         self.variableLayout.setContentsMargins(0, 0, 0, 0)
+        self.variableLayout.setSizeConstraint(QLayout.SetMinimumSize)
         self.variableLayout.setSpacing(2)
         self.formatCombo.clear()
         for edit, value in (
@@ -298,6 +339,8 @@ class DownloadWindow(QMainWindow):
         _clear_layout(self.credentialLayout)
         self.variable_inputs.clear()
         self.credential_inputs.clear()
+        self.variableNote.clear()
+        self.variableNote.hide()
         identifier = self.datasetCombo.currentData()
         self._current_dataset = None if identifier is None else str(identifier)
         if identifier is None:
@@ -311,20 +354,18 @@ class DownloadWindow(QMainWindow):
 
         spec = get_provider(str(identifier)).spec
         self._refresh_formats(spec)
-        remembered = set(self.saved_variables.get(spec.id, ()))
-        for index, variable in enumerate(spec.variables):
-            box = QCheckBox(variable.title, self.variableHostWidget)
-            box.setChecked(variable.id in remembered)
-            details = [f"Identifier: {variable.id}"]
-            if variable.units:
-                details.append(f"Units: {variable.units}")
-            if variable.description:
-                details.append(variable.description)
-            box.setToolTip("\n".join(details))
-            self.variableLayout.addWidget(
-                box, index // _VARIABLE_COLUMNS, index % _VARIABLE_COLUMNS
-            )
-            self.variable_inputs[variable.id] = box
+        self.variableNote.setText(spec.variable_note)
+        self.variableNote.setVisible(bool(spec.variable_note))
+        self.variableFilter.setVisible(spec.dynamic_variables)
+        self.variableFilter.clear()
+        self._variable_columns = 2 if spec.dynamic_variables else _VARIABLE_COLUMNS
+        self.variableScrollArea.setMinimumHeight(260 if spec.dynamic_variables else 0)
+        if spec.dynamic_variables:
+            self.variableLayout.addWidget(QLabel("Loading available variables…"), 0, 0)
+            self._load_variables(spec.id, self.provider_options.get(spec.id, {}))
+        else:
+            self._variable_pending = None
+            self._populate_variables(spec.variables)
 
         self.groupBox_temporalExtent.setEnabled(spec.temporal)
         if spec.temporal:
@@ -350,6 +391,79 @@ class DownloadWindow(QMainWindow):
             self.credential_inputs[field.id] = edit
         self._set_running(self._running, cancellable=self._cancellable)
 
+    def _populate_variables(self, variables: tuple[VariableSpec, ...]) -> None:
+        spec = get_provider(str(self.datasetCombo.currentData())).spec
+        remembered = set(self.saved_variables.get(spec.id, ()))
+        for index, variable in enumerate(variables):
+            title = (
+                f"{variable.title} ({variable.id})"
+                if spec.dynamic_variables and variable.title != variable.id else variable.title
+            )
+            if spec.dynamic_variables:
+                title = fill(title, width=44, break_long_words=False, break_on_hyphens=False)
+            box = QCheckBox(title, self.variableHostWidget)
+            box.setChecked(variable.id in remembered)
+            details = [f"Identifier: {variable.id}"]
+            if variable.units:
+                details.append(f"Units: {variable.units}")
+            if variable.description:
+                details.append(variable.description)
+            box.setToolTip("\n".join(details))
+            self.variableLayout.addWidget(
+                box, index // self._variable_columns, index % self._variable_columns
+            )
+            self.variable_inputs[variable.id] = box
+
+    @Slot(str, object, object, str)
+    def _variables_loaded(
+        self, dataset: str, options: dict[str, Any], variables: tuple[VariableSpec, ...], error: str
+    ) -> None:
+        self._variable_worker = None
+        if dataset == self.datasetCombo.currentData() and options == self.provider_options.get(dataset, {}):
+            _clear_layout(self.variableLayout)
+            self.variable_inputs.clear()
+            if error:
+                self.variableLayout.addWidget(QLabel("Could not load variables; check Options."), 0, 0)
+                self.logEdit.appendPlainText(error)
+            else:
+                self._populate_variables(variables)
+                self._filter_variables(self.variableFilter.text())
+        pending = self._variable_pending
+        self._variable_pending = None
+        if pending is not None and pending != (dataset, options):
+            self._load_variables(*pending)
+        self._set_running(self._running, cancellable=self._cancellable)
+
+    def _load_variables(self, dataset: str, options: Mapping[str, Any]) -> None:
+        pending = (dataset, dict(options))
+        self._variable_pending = pending
+        if self._variable_worker is not None:
+            return
+        try:
+            cached = get_provider(dataset).cached_variables(options)
+        except Exception as exc:
+            self._variables_loaded(dataset, dict(options), (), str(exc))
+            return
+        if cached is not None:
+            self._variables_loaded(dataset, dict(options), cached, "")
+            return
+        worker = VariableWorker(dataset, options)
+        self._variable_worker = worker
+        worker.finished.connect(self._variables_loaded)
+        Thread(target=worker.run, daemon=True).start()
+
+    def _filter_variables(self, text: str) -> None:
+        words = text.lower().split()
+        index = 0
+        for name, box in self.variable_inputs.items():
+            visible = all(word in f"{name} {box.text()}".lower() for word in words)
+            box.setVisible(visible)
+            if visible:
+                self.variableLayout.addWidget(
+                    box, index // self._variable_columns, index % self._variable_columns
+                )
+                index += 1
+
     def _effective_date(self, name: str) -> QDate:
         """Return the real date behind an Earliest/Latest alias."""
 
@@ -365,9 +479,10 @@ class DownloadWindow(QMainWindow):
             if identifier is None:
                 return
             dataset = str(identifier)
-        self.saved_variables[dataset] = [
-            name for name, box in self.variable_inputs.items() if box.isChecked()
-        ]
+        if self.variable_inputs:
+            self.saved_variables[dataset] = [
+                name for name, box in self.variable_inputs.items() if box.isChecked()
+            ]
         secrets = {name: edit.text() for name, edit in self.credential_inputs.items() if edit.text()}
         if secrets:
             self.saved_credentials[dataset] = secrets
@@ -505,10 +620,14 @@ class DownloadWindow(QMainWindow):
             spec, self.provider_options.get(spec.id, {}), self
         )
         if dialog.exec() == QDialog.Accepted:
+            if dialog.values == self.provider_options.get(spec.id, {}):
+                return
             self.provider_options[spec.id] = dialog.values
             self.optionsButton.setText(
                 f"Options… ({len(dialog.values)})" if dialog.values else "Options…"
             )
+            if spec.dynamic_variables:
+                self._dataset_changed()
 
     def _browse(self) -> None:
         selected = QFileDialog.getExistingDirectory(self, "Select output directory")
@@ -522,11 +641,7 @@ class DownloadWindow(QMainWindow):
         spec = get_provider(str(identifier)).spec
         west, east = _parse_extent(self.lineEdit_longitudeExtent.text(), "Longitude")
         south, north = _parse_extent(self.lineEdit_latitudeExtent.text(), "Latitude")
-        variables = tuple(
-            variable.id
-            for variable in spec.variables
-            if self.variable_inputs[variable.id].isChecked()
-        )
+        variables = tuple(name for name, box in self.variable_inputs.items() if box.isChecked())
         credentials = {
             name: edit.text() for name, edit in self.credential_inputs.items() if edit.text()
         }
@@ -563,8 +678,8 @@ class DownloadWindow(QMainWindow):
         self._running = running
         self._cancellable = cancellable
         ready = self.datasetCombo.currentData() is not None
-        self.planButton.setEnabled(not running and ready)
-        self.downloadButton.setEnabled(not running and ready)
+        self.planButton.setEnabled(not running and ready and bool(self.variable_inputs))
+        self.downloadButton.setEnabled(not running and ready and bool(self.variable_inputs))
         self.optionsButton.setEnabled(
             not running
             and ready
