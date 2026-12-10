@@ -180,7 +180,7 @@ def test_nex_plan_walks_advertised_catalogs(monkeypatch) -> None:
         def close() -> None:
             pass
 
-    monkeypatch.setattr("geodaten.downloader.nex_gddp_cmip6.make_session", Session)
+    monkeypatch.setattr("geodaten.downloader.nex_gddp_cmip6.make_session", lambda **_kwargs: Session())
     monkeypatch.setattr(provider, "_fetch_catalog", lambda url, _session: documents[url])
     plan = provider.plan(
         request(

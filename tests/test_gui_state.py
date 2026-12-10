@@ -48,6 +48,25 @@ def test_state_path_prefers_the_user_config_directory(monkeypatch, tmp_path: Pat
     assert state_path() == tmp_path / "elsewhere.json"
 
 
+def test_nex_global_fallback_is_an_explicit_unchecked_option(gui: Path) -> None:
+    from qtpy.QtWidgets import QCheckBox
+
+    from geodaten.downloader.nex_gddp_cmip6 import NexGddpProvider
+    from geodaten.gui.app import ProviderOptionsDialog
+
+    window = _window()
+    dialog = ProviderOptionsDialog(NexGddpProvider.spec, {}, window)
+    try:
+        check = dialog._controls["allow_full_download"]
+        assert isinstance(check, QCheckBox) and not check.isChecked()
+        assert "allow_full_download" not in dialog._read()
+        check.setChecked(True)
+        assert dialog._read()["allow_full_download"] is True
+    finally:
+        dialog.close()
+        window.close()
+
+
 def test_inputs_including_credentials_survive_a_restart(gui: Path) -> None:
     window = _window()
     try:

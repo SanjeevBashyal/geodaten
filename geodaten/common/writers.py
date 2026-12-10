@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -36,23 +35,8 @@ from geodaten.common.models import (
     RasterSlice,
     VectorSlice,
 )
+from geodaten.common.paths import _uses_latest, output_root
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent, null_progress
-
-
-def _uses_latest(request: DownloadRequest) -> bool:
-    return request.time is not None and any(
-        str(value).strip().lower() == "latest"
-        for value in (request.time.start, request.time.end)
-    )
-
-
-def output_root(request: DownloadRequest, source_identity: str = "") -> Path:
-    fingerprint = request.fingerprint
-    if source_identity and not _uses_latest(request):
-        fingerprint = hashlib.sha256(
-            f"{fingerprint}\0{source_identity}".encode()
-        ).hexdigest()[:16]
-    return request.output_dir / request.dataset / fingerprint
 
 
 def _identifier(value: Any, fallback: str = "variable") -> str:

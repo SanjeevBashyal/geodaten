@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +11,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 import geodaten.downloader.service as service_module
+from geodaten.common.errors import DownloadError
 from geodaten.common.models import (
     BBox,
     DatasetSpec,
@@ -272,3 +273,51 @@ def test_service_records_unique_sanitized_runtime_warnings(
     resumed_manifest = json.loads(resumed.manifest.read_text())
     assert provider.slice_calls == 1
     assert resumed_manifest["provider"]["runtime_warnings"] == ["Omitted ***"]
+
+
+def test_interrupted_tiff_request_reuses_original_folder_and_completed_slices(tmp_path, monkeypatch):
+    from geodaten.common import paths
+
+    class Clock(datetime):
+        value = datetime(2026, 12, 10, 17, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.value.astimezone(tz)
+
+    class InterruptedProvider(FakeProvider):
+        def slices(self, *args):
+            for item in super().slices(*args):
+                yield item
+                if self.slice_calls == 1:
+                    raise DownloadError("temporary failure")
+
+    monkeypatch.setattr(paths, "datetime", Clock)
+    provider = InterruptedProvider()
+    monkeypatch.setattr(service_module, "get_provider", lambda _identifier: provider)
+    item = make_request(tmp_path, OutputFormat.TIF)
+    with pytest.raises(DownloadError, match="temporary failure"):
+        DownloadService().download(item)
+    (first_file,) = tmp_path.glob("fake/*/*.tif")
+    root = first_file.parent
+    assert not (root / "manifest.json").exists()
+    Clock.value += timedelta(days=1)
+    result = DownloadService().download(item)
+    assert result.manifest.parent == root
+    assert all(path.parent == root for path in result.outputs)
+    assert result.skipped == 1 and len(result.outputs) == 2
+    assert len(list((tmp_path / "fake").iterdir())) == 1
+    assert root.name.endswith("__requested_20261210T170000Z")
+
+
+def test_manifest_uses_the_writers_reserved_root_even_if_marker_is_lost(tmp_path, monkeypatch):
+    class MarkerRemovingProvider(FakeProvider):
+        def slices(self, *args):
+            (marker,) = tmp_path.glob("fake/*/.request.json")
+            marker.unlink()
+            yield from super().slices(*args)
+
+    monkeypatch.setattr(service_module, "get_provider", lambda _identifier: MarkerRemovingProvider())
+    result = DownloadService().download(make_request(tmp_path, OutputFormat.NETCDF))
+    assert result.manifest.parent == result.outputs[0].parent
+    assert len(list((tmp_path / "fake").iterdir())) == 1

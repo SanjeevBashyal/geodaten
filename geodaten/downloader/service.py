@@ -16,7 +16,6 @@ from geodaten.common.writers import (
     ShapefileWriter,
     TiffWriter,
     make_writer,
-    output_root,
 )
 from geodaten.downloader.registry import get_provider
 
@@ -97,7 +96,7 @@ class DownloadService:
             writer.abort()
             raise
 
-        root = output_root(request, plan.source_identity)
+        root = writer.root
         root.mkdir(parents=True, exist_ok=True)
         reused_complete_request = reused_request or (
             isinstance(writer, NetCDFWriter) and writer.complete
