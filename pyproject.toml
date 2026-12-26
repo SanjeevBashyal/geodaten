@@ -38,6 +38,9 @@ dependencies = [
     "zarr>=3,<4",
 ]
 
+[project.optional-dependencies]
+mcp = ["mcp>=1.2"]
+
 [dependency-groups]
 dev = [
     "build>=1",
@@ -48,6 +51,7 @@ dev = [
 [project.scripts]
 geodaten = "geodaten.cli:main"
 geodaten-tui = "geodaten.cli:tui_entry"
+geodaten-mcp = "geodaten.mcp_server:main"
 
 [project.gui-scripts]
 geodaten-gui = "geodaten.cli:gui_entry"

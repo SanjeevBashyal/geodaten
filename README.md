@@ -121,6 +121,22 @@ Pressure, depth, and other extra dimensions are preserved as coordinates in NetC
 
 Sentinel-2 scenes from processing baselines that require different reflectance offsets are not merged into one raster; the request stops with the affected date and baseline identifiers instead of producing radiometrically inconsistent values.
 
+### HPC / Slurm
+
+`--split variable` and/or `--split year` divide one request into parts (per variable, per calendar year; explicit `--start`/`--end` are needed for `year`). Without `--slurm` the parts run one after another; with `--slurm print|submit` they become one Slurm array task each:
+
+```bash
+geodaten download era5_land --bbox 80 26 89 31 --start 2000 --end 2020 \
+  -v 2m_temperature -v total_precipitation --split variable --split year \
+  --slurm submit --max-parallel 8 --sbatch=--partition=transfer --sbatch=--time=1-00:00:00
+```
+
+The job runs the same Python with `--export=ALL`, so credentials come from the submitting shell's environment and are never written to the script; `--prompt-credentials` is refused. Logs go to `OUTPUT/slurm-logs/`. Each part has its own output directory, so resubmitting the same command skips finished parts. `--max-parallel` caps the tasks running at once, to stay polite to upstream services. Per-year NetCDFs can be joined afterwards, e.g. with `cdo mergetime`.
+
+### MCP server for AI agents
+
+`pip install "geodaten[mcp]"` adds `geodaten-mcp`, a stdio MCP server with the tools `datasets`, `info`, `plan`, `submit` (Slurm array job) and `job_status` (`sacct`). Downloads run only as Slurm jobs, never inside the server. Register it with, for example, `claude mcp add geodaten -- geodaten-mcp`.
+
 Use `--allow-partial` only when an incomplete source coverage is acceptable. Existing validated outputs are reused unless `--overwrite` is set. A temporal request containing literal `latest` deliberately refreshes discovery and outputs; use explicit dates for reproducible resume. `--workers` is a provider concurrency hint, currently used mainly to size connection pools; a provider may still run safely in sequence.
 
 ## Python API

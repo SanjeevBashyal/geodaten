@@ -12,6 +12,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Sequence
 
+from geodaten import slurm
 from geodaten._version import __version__
 from geodaten.common.auth import resolve_credentials
 from geodaten.common.errors import GeodatenError
@@ -118,6 +119,34 @@ def _add_request_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="prompt for credentials missing from the environment/config files",
     )
+    parser.add_argument(
+        "--split",
+        action="append",
+        choices=("variable", "year"),
+        default=[],
+        help="split into one part per variable and/or calendar year; repeat for both",
+    )
+
+
+def _add_slurm_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--slurm",
+        choices=("print", "submit"),
+        help="print or submit a Slurm array job with one task per --split part",
+    )
+    parser.add_argument(
+        "--sbatch",
+        action="append",
+        default=[],
+        metavar="ARG",
+        help="extra #SBATCH option, e.g. --sbatch=--partition=transfer; repeatable",
+    )
+    parser.add_argument(
+        "--max-parallel", type=int, default=4, help="Slurm array tasks running at once"
+    )
+    parser.add_argument(
+        "--task-id", type=int, help="run only this --split part (set by the Slurm array job)"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -135,6 +164,8 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         command = subparsers.add_parser(name, help=help_text)
         _add_request_arguments(command)
+        if name == "download":
+            _add_slurm_arguments(command)
     subparsers.add_parser("doctor", help="check required programs and dependencies")
     subparsers.add_parser("tui", help="open the Textual terminal interface")
     subparsers.add_parser("gui", help="open the QtPy graphical interface")
@@ -226,6 +257,12 @@ def _doctor() -> int:
     }
     for name, available in checks.items():
         print(f"{'ok' if available else 'missing':7} {name}")
+    optional = {
+        "sbatch (optional, --slurm)": shutil.which("sbatch") is not None,
+        "mcp (optional, geodaten-mcp)": _module_available("mcp"),
+    }
+    for name, available in optional.items():
+        print(f"{'ok' if available else 'missing':7} {name}")
     return 0 if all(checks.values()) else 1
 
 
@@ -265,15 +302,41 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             return gui_main()
 
+        if getattr(args, "slurm", None) and args.prompt_credentials:
+            raise ValueError("Slurm jobs cannot prompt; export the credentials as environment variables")
         request = request_from_args(args)
         service = DownloadService()
+        parts = slurm.split(request, args.split)
         if args.command == "plan":
-            print(json.dumps(service.plan(request).public_dict(), indent=2, default=str))
+            payload = service.plan(request).public_dict()
+            if args.split:
+                payload["tasks"] = len(parts)
+            print(json.dumps(payload, indent=2, default=str))
             return 0
-        result = service.download(request, progress=ConsoleProgress())
-        for output in result.outputs:
-            print(output)
-        print(f"Manifest: {result.manifest}")
+        if args.task_id is not None:
+            if not 0 <= args.task_id < len(parts):
+                raise ValueError(f"--task-id must be between 0 and {len(parts) - 1}")
+            parts = [parts[args.task_id]]
+        elif args.slurm:
+            log_dir = (request.output_dir / "slurm-logs").resolve()
+            text = slurm.script(
+                sys.argv[1:] if argv is None else argv,
+                len(parts),
+                args.max_parallel,
+                args.sbatch,
+                log_dir,
+                request.dataset,
+            )
+            if args.slurm == "print":
+                print(text, end="")
+            else:
+                print(f"Submitted Slurm job {slurm.submit(text, log_dir)} ({len(parts)} tasks)")
+            return 0
+        for part in parts:
+            result = service.download(part, progress=ConsoleProgress())
+            for output in result.outputs:
+                print(output)
+            print(f"Manifest: {result.manifest}")
         return 0
     except (GeodatenError, ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
