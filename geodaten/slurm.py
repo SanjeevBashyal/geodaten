@@ -82,15 +82,27 @@ def submit(text: str, log_dir: Path) -> str:
     return done.stdout.strip().split(";")[0]
 
 
-def status(job_id: str) -> str:
-    """sacct state of a job and its array tasks."""
+def _job_id(job_id: str) -> str:
     if not re.fullmatch(r"\d+(_\d+)?", job_id):
         raise ValueError(f"Not a Slurm job id: {job_id!r}")
+    return job_id
+
+
+def status(job_id: str) -> str:
+    """sacct state of a job and its array tasks."""
     done = subprocess.run(
-        ["sacct", "-X", "-P", "-j", job_id, "--format=JobID,State,Elapsed,ExitCode"],
+        ["sacct", "-X", "-P", "-j", _job_id(job_id), "--format=JobID,State,Elapsed,ExitCode"],
         capture_output=True,
         text=True,
     )
     if done.returncode:
         raise GeodatenError(f"sacct failed: {done.stderr.strip()}")
     return done.stdout
+
+
+def cancel(job_id: str) -> str:
+    """scancel a job (or one array task, JOB_TASK)."""
+    done = subprocess.run(["scancel", _job_id(job_id)], capture_output=True, text=True)
+    if done.returncode:
+        raise GeodatenError(f"scancel failed: {done.stderr.strip()}")
+    return f"Cancelled Slurm job {job_id}"

@@ -100,3 +100,14 @@ def test_cli_slurm_print_has_no_credentials(monkeypatch, capsys, tmp_path) -> No
     text = capsys.readouterr().out
     assert "#SBATCH --array=0-2%4" in text and "very-secret-key" not in text
     assert cli.main([*argv, "--prompt-credentials"]) == 2
+
+
+def test_cancel_runs_scancel_and_rejects_bad_ids(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        slurm.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0)
+    )
+    assert slurm.cancel("123_4") == "Cancelled Slurm job 123_4"
+    assert calls == [["scancel", "123_4"]]
+    with pytest.raises(ValueError):
+        slurm.cancel("123 456")

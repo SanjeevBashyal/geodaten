@@ -1,18 +1,26 @@
-"""MCP server that lets AI agents list, plan, and submit geodaten Slurm downloads.
+"""MCP server that lets AI agents list, plan, and run geodaten downloads.
 
 Run ``geodaten-mcp`` (stdio). Every tool goes through the CLI, so validation is
-the same; downloads run only as Slurm jobs, never inside this process.
+the same. Downloads run as a local background process or as Slurm jobs, never
+inside this process, so long requests cannot time out a tool call.
 """
 
 from __future__ import annotations
 
 import contextlib
 import io
+import signal
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 
 from geodaten import cli, slurm
 
 Split = Literal["variable", "year"]
+# Local downloads started by this server: id -> (process, log file).
+_LOCAL: dict[str, tuple[subprocess.Popen, Path]] = {}
 
 
 def _run(argv: list[str]) -> str:
@@ -94,15 +102,75 @@ def submit(
     return _run(argv)
 
 
+def download(
+    dataset: str,
+    bbox: list[float],
+    start: str | None = None,
+    end: str | None = None,
+    variables: list[str] | None = None,
+    format: str | None = None,
+    options: dict[str, str] | None = None,
+    split: list[Split] | None = None,
+    output: str = "geodaten-output",
+) -> str:
+    """Start the download on this computer in the background (no Slurm needed); returns an id.
+
+    Check it with job_status and stop it with cancel. With split, the parts run one
+    after another. Credentials come from this server's environment.
+    """
+    argv = _request(dataset, bbox, start, end, variables, format, options, split, output)
+    log = Path(output) / "local-logs" / f"{dataset}_{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("w") as handle:
+        # ponytail: POSIX process group and SIGINT; on Windows use
+        # CREATE_NEW_PROCESS_GROUP and CTRL_BREAK_EVENT.
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "geodaten", "download", *argv],
+            stdin=subprocess.DEVNULL,
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    job_id = f"local-{proc.pid}"
+    _LOCAL[job_id] = (proc, log)
+    return f"Started {job_id}; log: {log}"
+
+
+def _local(job_id: str) -> tuple[subprocess.Popen, Path]:
+    try:
+        return _LOCAL[job_id]
+    except KeyError:
+        raise ValueError(
+            f"Unknown local job {job_id}; the server may have restarted, see OUTPUT/local-logs/"
+        ) from None
+
+
 def job_status(job_id: str) -> str:
-    """Slurm state, elapsed time, and exit code of a submitted job and its array tasks."""
-    return slurm.status(job_id)
+    """State of a local download (local-<pid>: state and log tail) or a Slurm job (sacct)."""
+    if not job_id.startswith("local-"):
+        return slurm.status(job_id)
+    proc, log = _local(job_id)
+    code = proc.poll()
+    state = {None: "RUNNING", 0: "COMPLETED", 130: "CANCELLED"}.get(code, f"FAILED (exit {code})")
+    tail = log.read_text(errors="replace").splitlines()[-20:]
+    return "\n".join([state, f"log: {log}", *tail]) + "\n"
+
+
+def cancel(job_id: str) -> str:
+    """Stop a local download (interrupted cleanly, rerun resumes) or scancel a Slurm job."""
+    if not job_id.startswith("local-"):
+        return slurm.cancel(job_id)
+    proc, _ = _local(job_id)
+    if proc.poll() is not None:
+        return f"{job_id} already finished"
+    proc.send_signal(signal.SIGINT)
+    return f"Sent interrupt to {job_id}"
 
 
 def main() -> None:
     from mcp.server.fastmcp import FastMCP
 
     server = FastMCP("geodaten")
-    for tool in (datasets, info, plan, submit, job_status):
+    for tool in (datasets, info, plan, download, submit, job_status, cancel):
         server.tool()(tool)
     server.run()

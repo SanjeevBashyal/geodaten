@@ -135,7 +135,23 @@ The job runs the same Python with `--export=ALL`, so credentials come from the s
 
 ### MCP server for AI agents
 
-`pip install "geodaten[mcp]"` adds `geodaten-mcp`, a stdio MCP server with the tools `datasets`, `info`, `plan`, `submit` (Slurm array job) and `job_status` (`sacct`). Downloads run only as Slurm jobs, never inside the server. Register it with, for example, `claude mcp add geodaten -- geodaten-mcp`.
+`pip install "geodaten[mcp]"` adds `geodaten-mcp`, a stdio MCP server with the tools `datasets`, `info`, `plan`, `download`, `submit`, `job_status` and `cancel`. `download` starts the request on the same computer as a background process (log in `OUTPUT/local-logs/`) and returns a `local-<pid>` id; `submit` sends it as a Slurm array job instead. `job_status` and `cancel` take either id; cancelling a local run interrupts it cleanly, so a rerun resumes. Only `submit` and Slurm ids need Slurm. Downloads never run inside the server, so long requests cannot time out a tool call.
+
+Setup:
+
+```bash
+pip install -e ".[mcp]"                         # in the environment that runs geodaten
+claude mcp add geodaten -- "$(which geodaten-mcp)"
+claude mcp list                                 # geodaten should be connected
+```
+
+Other MCP clients take the same command in their JSON config:
+
+```json
+{"mcpServers": {"geodaten": {"command": "/path/to/env/bin/geodaten-mcp"}}}
+```
+
+Start a new agent session afterwards. The server and the jobs it starts inherit the environment of the shell that launched the agent, so export credentials there rather than writing them into the MCP config. Give the agent absolute `output` paths, because relative ones resolve against the server's working directory. On clusters where `PYTHONPATH` shadows the environment, register `env -u PYTHONPATH /path/to/env/bin/geodaten-mcp` instead.
 
 Use `--allow-partial` only when an incomplete source coverage is acceptable. Existing validated outputs are reused unless `--overwrite` is set. A temporal request containing literal `latest` deliberately refreshes discovery and outputs; use explicit dates for reproducible resume. `--workers` is a provider concurrency hint, currently used mainly to size connection pools; a provider may still run safely in sequence.
 
