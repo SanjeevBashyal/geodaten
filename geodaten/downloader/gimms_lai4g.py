@@ -22,6 +22,7 @@ from geodaten.common.models import (
     VariableSpec,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent
+from geodaten.common.resume import restore_checkpoint, save_checkpoint
 from geodaten.downloader.base import Provider, require_module
 
 ZENODO_RECORD_ID = 8281930
@@ -170,6 +171,9 @@ def _extract_member(
     cancel: CancellationToken,
 ) -> Path:
     info = remote.getinfo(member)
+    key = f"{info.file_size}:{getattr(info, 'CRC', '')}"
+    if restore_checkpoint(destination, key=key, validate=lambda path: path.stat().st_size == info.file_size and validate_raster(path, bands=2)):
+        return destination
     copied = 0
     with atomic_path(destination) as temporary:
         with remote.open(member) as source, temporary.open("wb") as target:
@@ -187,6 +191,7 @@ def _extract_member(
                 )
         if copied != info.file_size or not validate_raster(temporary, bands=2):
             raise DownloadError(f"Extracted GIMMS source failed validation: {destination.name}")
+    save_checkpoint(destination, key=key)
     return destination
 
 
@@ -302,6 +307,7 @@ class GimmsLai4gProvider(Provider):
             dataset=self.spec.id,
             period_count=len(periods),
             slice_count=sum(len(variables) for variables in supported.values()),
+            source_identity=f"zenodo:{ZENODO_RECORD_ID}",
             details={
                 "variant": variant,
                 "first_period": periods[0].label,

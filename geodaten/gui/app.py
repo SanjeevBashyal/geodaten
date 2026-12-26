@@ -508,7 +508,15 @@ class DownloadWindow(QMainWindow):
             "allow_partial": self.partialCheck.isChecked(),
             "variables": self.saved_variables,
             "options": self.provider_options,
-            "credentials": self.saved_credentials,
+            "credentials": {
+                spec.id: values
+                for spec in self._specs
+                if (values := {
+                    field.id: self.saved_credentials[spec.id][field.id]
+                    for field in spec.credentials
+                    if field.persist and field.id in self.saved_credentials.get(spec.id, {})
+                })
+            },
         }
         path = state_path()
         try:
@@ -547,6 +555,10 @@ class DownloadWindow(QMainWindow):
             for key, value in _mapping(state.get("credentials")).items()
             if isinstance(value, Mapping)
         }
+        for spec in self._specs:
+            for field in spec.credentials:
+                if not field.persist:
+                    self.saved_credentials.get(spec.id, {}).pop(field.id, None)
         self.provider_options = {
             str(key): dict(value)
             for key, value in _mapping(state.get("options")).items()

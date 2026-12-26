@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import warnings
+from hashlib import sha256
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -441,10 +442,12 @@ class ModisLaiProvider(Provider):
         granule_count = 0
         estimated = 0
         sizes_known = True
+        identity = sha256()
         for _, granules in self._resolution(request, start, end):
             periods += 1
             granule_count += len(granules)
             for granule in granules:
+                identity.update(granule_filename(granule).encode() + b"\0")
                 size = _granule_bytes(granule)
                 if size is None:
                     sizes_known = False
@@ -457,6 +460,7 @@ class ModisLaiProvider(Provider):
             period_count=periods,
             slice_count=periods * len(request.variables),
             estimated_bytes=estimated if sizes_known else None,
+            source_identity="cmr:" + identity.hexdigest(),
             details={
                 "product": product,
                 "collection": "061",

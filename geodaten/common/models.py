@@ -114,6 +114,7 @@ class CredentialField:
     secret: bool = True
     required: bool = True
     description: str = ""
+    persist: bool = True
 
 
 @dataclass(frozen=True)

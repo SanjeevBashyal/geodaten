@@ -39,6 +39,7 @@ from geodaten.common.models import (
     VariableSpec,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent
+from geodaten.common.resume import restore_checkpoint, save_checkpoint
 from geodaten.downloader.base import Provider, require_module
 
 
@@ -944,7 +945,7 @@ class NexGddpProvider(Provider):
         with atomic_path(path) as temporary:
             stream_download(
                 url, temporary, session=session, expected_size=size, headers={"If-Match": f'"{etag}"'},
-                timeout=(10, 90), progress=progress, cancel=cancel,
+                timeout=(10, 90), progress=progress, cancel=cancel, resume_path=path,
             )
             cancel.check()
             validate_nex_source(temporary, annual, allow_partial=True, full_source=True)
@@ -1010,11 +1011,18 @@ class NexGddpProvider(Provider):
         self, job: NexSubsetJob, request: DownloadRequest, destination: Path,
         session: requests.Session, progress: ProgressCallback, cancel: CancellationToken,
     ) -> tuple[tuple[int, ...], tuple[Any, ...], dict[str, Any]]:
+        if restore_checkpoint(destination, validate=_magic_is_netcdf):
+            try:
+                return validate_nex_source(destination, job, allow_partial=request.allow_partial)
+            except DownloadError:
+                destination.unlink(missing_ok=True)
         for attempt, accept in enumerate(("netcdf4", "netcdf3", "netcdf4", "netcdf3")):
             cancel.check()
             try:
                 self._download(ncss_query_url(job, request, accept=accept), destination, session, progress, cancel)
-                return validate_nex_source(destination, job, allow_partial=request.allow_partial)
+                result = validate_nex_source(destination, job, allow_partial=request.allow_partial)
+                save_checkpoint(destination)
+                return result
             except DownloadError as exc:
                 if attempt == 3 or isinstance(exc, _NcssError) and not exc.retryable:
                     raise
@@ -1059,7 +1067,7 @@ class NexGddpProvider(Provider):
                         job.asset.year,
                     )
                 )
-                subset = workspace / f"{stem}.nc"
+                subset = workspace / f"{stem}_{job.start}_{job.end}.nc"
                 vrt = workspace / f"{stem}.vrt"
                 progress(
                     ProgressEvent(

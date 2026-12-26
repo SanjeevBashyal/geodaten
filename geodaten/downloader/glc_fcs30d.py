@@ -22,6 +22,7 @@ from geodaten.common.models import (
     VariableSpec,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent
+from geodaten.common.resume import restore_checkpoint, save_checkpoint
 from geodaten.downloader.base import Provider, require_module
 
 ZENODO_RECORD_ID = 15063683
@@ -168,6 +169,9 @@ def _extract_member(
     cancel: CancellationToken,
 ) -> Path:
     info = remote.getinfo(member)
+    key = f"{info.file_size}:{getattr(info, 'CRC', '')}"
+    if restore_checkpoint(destination, key=key, validate=lambda path: path.stat().st_size == info.file_size and validate_raster(path, bands=expected_bands)):
+        return destination
     copied = 0
     with atomic_path(destination) as temporary:
         with remote.open(member) as source, temporary.open("wb") as target:
@@ -185,6 +189,7 @@ def _extract_member(
                 )
         if copied != info.file_size or not validate_raster(temporary, bands=expected_bands):
             raise DownloadError(f"Extracted GLC source failed validation: {destination.name}")
+    save_checkpoint(destination, key=key)
     return destination
 
 
@@ -231,6 +236,7 @@ class GlcFcs30dProvider(Provider):
             dataset=self.spec.id,
             period_count=len(years),
             slice_count=len(years),
+            source_identity=f"zenodo:{ZENODO_RECORD_ID}",
             details={
                 "years": years,
                 "tiles": tuple(tile_label(*tile) for tile in tiles),

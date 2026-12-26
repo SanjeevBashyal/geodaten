@@ -35,6 +35,7 @@ from geodaten.common.models import (
     VariableSpec,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent, null_progress
+from geodaten.common.resume import restore_raster, save_checkpoint
 from geodaten.downloader.base import Provider, require_module
 from geodaten.downloader.cmip6_metadata import model_ids, variable_specs
 
@@ -775,7 +776,7 @@ class Cmip6EsgfProvider(Provider):
                     stream_download(
                         url, temporary, session=session, progress=progress, cancel=cancel,
                         expected_size=None if info.get("checksum") else info.get("size"),
-                        timeout=(10, 60),
+                        timeout=(10, 60), resume_path=path,
                     )
                     if not self._valid_source(temporary, info):
                         raise DownloadError("Source file failed NetCDF/checksum validation")
@@ -992,31 +993,34 @@ class Cmip6EsgfProvider(Provider):
                     # Regularize only this block, without loading the complete level/time cube.
                     block = block.reindex({axis: target}, method="nearest")
                     attrs["spatial_resampling"] = "nearest"
-            order = ("time", latitude_name, longitude_name) if temporal else (latitude_name, longitude_name)
-            try:
-                values = np.asanyarray(block.transpose(*order).values)
-            except Exception as exc:
-                raise DownloadError(f"Could not read CMIP6 ESGF {name} block") from exc
-            if np.ma.isMaskedArray(values):
-                values = values.filled(np.nan)
-            values = np.asarray(values, dtype="float32")
-            if not temporal:
-                values = values[None, ...]
             expected = (end - start, latitudes.size, longitudes.size)
-            if values.shape != expected:
-                raise OutputError(f"CMIP6 ESGF {name} returned shape {values.shape}; expected {expected}")
             path = workspace / f"{safe_component(name)}_{start}_{end}.tif"
+            key = json.dumps([dimensions, [str(value) for value in times[start:end]], tuple(transform)], sort_keys=True, default=str)
             try:
-                with rasterio.open(
-                    path, "w", driver="GTiff", width=expected[2], height=expected[1],
-                    count=expected[0], dtype="float32", crs="EPSG:4326", transform=transform,
-                    nodata=NODATA, tiled=True, blockxsize=256, blockysize=256,
-                    compress="deflate", predictor=3, bigtiff="IF_SAFER",
-                ) as target:
-                    for band, layer in enumerate(values, 1):
-                        cancel.check()
-                        target.write(np.flipud(np.where(np.isfinite(layer), layer, NODATA)), band)
-                del values
+                if not restore_raster(path, expected, key=key):
+                    order = ("time", latitude_name, longitude_name) if temporal else (latitude_name, longitude_name)
+                    try:
+                        values = np.asanyarray(block.transpose(*order).values)
+                    except Exception as exc:
+                        raise DownloadError(f"Could not read CMIP6 ESGF {name} block") from exc
+                    if np.ma.isMaskedArray(values):
+                        values = values.filled(np.nan)
+                    values = np.asarray(values, dtype="float32")
+                    if not temporal:
+                        values = values[None, ...]
+                    if values.shape != expected:
+                        raise OutputError(f"CMIP6 ESGF {name} returned shape {values.shape}; expected {expected}")
+                    with rasterio.open(
+                        path, "w", driver="GTiff", width=expected[2], height=expected[1],
+                        count=expected[0], dtype="float32", crs="EPSG:4326", transform=transform,
+                        nodata=NODATA, tiled=True, blockxsize=256, blockysize=256,
+                        compress="deflate", predictor=3, bigtiff="IF_SAFER",
+                    ) as target:
+                        for band, layer in enumerate(values, 1):
+                            cancel.check()
+                            target.write(np.flipud(np.where(np.isfinite(layer), layer, NODATA)), band)
+                    del values
+                    save_checkpoint(path, key=key)
                 if temporal:
                     yield RasterBlock(name, path, times[start:end], dimensions=dimensions, attrs=attrs)
                 else:

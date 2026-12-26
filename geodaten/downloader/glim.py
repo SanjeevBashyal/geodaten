@@ -32,6 +32,7 @@ from geodaten.common.models import (
     VectorSlice,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent
+from geodaten.common.resume import restore_checkpoint, save_checkpoint
 from geodaten.downloader.base import Provider
 
 SOURCE_PAGE = (
@@ -455,13 +456,12 @@ class GlimProvider(Provider):
         session = make_session()
         try:
             progress(ProgressEvent("download", f"Downloading GLiM archive {ARCHIVE_NAME}"))
-            stream_download(
-                archive_url(),
-                archive,
-                session=session,
-                progress=progress,
-                cancel=cancel,
-            )
+            if not restore_checkpoint(archive, validate=zipfile.is_zipfile):
+                stream_download(
+                    archive_url(), archive, session=session, progress=progress, cancel=cancel,
+                )
+                if zipfile.is_zipfile(archive):
+                    save_checkpoint(archive)
             extract_geodatabase(archive, destination, progress=progress, cancel=cancel)
         finally:
             session.close()

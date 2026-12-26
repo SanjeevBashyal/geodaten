@@ -3,13 +3,14 @@ from __future__ import annotations
 import functools
 import http.server
 import threading
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from geodaten.common.errors import AuthenticationError, ConfigurationError
+from geodaten.common.errors import AuthenticationError, ConfigurationError, DownloadError
 from geodaten.common.models import BBox, DownloadRequest, OutputFormat, TimeRange
 from geodaten.common.progress import CancellationToken
 from geodaten.downloader.arco import open_arco_dataset, resolve_cds_api_key
@@ -269,3 +270,35 @@ def test_slices_fetch_one_bounded_year_block_and_emit_hourly_bands(
     with pytest.raises(StopIteration):
         next(iterator)
     assert not Path(block.source).exists()
+
+
+def test_interrupted_netcdf_reuses_completed_arco_blocks(monkeypatch, tmp_path: Path):
+    import netCDF4
+
+    from geodaten.downloader.service import DownloadService
+
+    provider = Era5LandProvider()
+    monkeypatch.setattr("geodaten.downloader.service.get_provider", lambda _name: provider)
+    monkeypatch.setattr(provider, "_open_dataset", fake_open(("2020-01-31T12", "2020-02-01T12")))
+    item = request(start="2020-01-31", end="2020-02-01", hours=("12:00",))
+    item = replace(item, output_dir=tmp_path, output_format=OutputFormat.NETCDF,
+                   options={**item.options, "chunking": "time"})
+    read_block = provider._read_block
+    reads = []
+
+    def interrupted(variable, time_indices, *args):
+        reads.append(time_indices.start)
+        if reads == [0, 1]:
+            raise OSError("remote stream interrupted")
+        return read_block(variable, time_indices, *args)
+
+    monkeypatch.setattr(provider, "_read_block", interrupted)
+    service = DownloadService()
+    with pytest.raises(DownloadError, match="Could not read ERA5-Land"):
+        service.download(item)
+    assert not list(tmp_path.rglob("*.nc"))
+    result = service.download(item)
+    assert reads == [0, 1, 1]
+    with netCDF4.Dataset(result.outputs[0]) as data:
+        assert data["t2m"].shape == (2, 3, 5)
+        assert data.Conventions == "CF-1.13"

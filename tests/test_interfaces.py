@@ -73,6 +73,7 @@ def test_dataset_specs_match_the_designer_groups() -> None:
         "soilgrids": "Soil",
         "srtm": "Terrain",
         "hydrosheds": "Terrain",
+        "merit_hydro": "Terrain",
         "esa_worldcover": "Land Use",
         "glc_fcs30d": "Land Use",
         "glim": "Geology",

@@ -15,6 +15,7 @@ from geodaten.common.errors import DependencyError, OutputError
 from geodaten.common.io import atomic_path
 from geodaten.common.models import BBox
 from geodaten.common.progress import CancellationToken
+from geodaten.common.resume import restore_checkpoint, save_checkpoint
 
 #: Files an ESRI Shapefile layer is spread across; only ``.shp``/``.shx``/``.dbf``
 #: are mandatory, the rest are written whenever GDAL has something to record.
@@ -379,6 +380,8 @@ def warp_to_cog(
     require_commands("gdalwarp", "gdal_translate", "gdalinfo")
     if bbox.crosses_antimeridian:
         raise OutputError("A single GDAL crop cannot cross the antimeridian")
+    if restore_checkpoint(destination, validate=validate_raster):
+        return destination
     sources: tuple[str | Path, ...] = (
         (source,) if isinstance(source, (str, Path)) else tuple(source)
     )
@@ -440,7 +443,7 @@ def warp_to_cog(
         command.extend(str(item) for item in warp_sources)
         command.append(str(vrt))
         run(command, env=env, cancel=cancel)
-        return translate_to_cog(
+        translate_to_cog(
             vrt,
             destination,
             metadata=metadata,
@@ -450,6 +453,8 @@ def warp_to_cog(
             env=env,
             cancel=cancel,
         )
+    save_checkpoint(destination)
+    return destination
 
 
 def mosaic_to_cog(
@@ -458,11 +463,14 @@ def mosaic_to_cog(
     *,
     bbox: BBox,
     band: int | None = None,
+    shape: tuple[int, int] | None = None,
     metadata: Mapping[str, Any] | None = None,
     nodata: Any = None,
     env: Mapping[str, str] | None = None,
     cancel: CancellationToken | None = None,
 ) -> Path:
+    if restore_checkpoint(destination, validate=validate_raster):
+        return destination
     with tempfile.TemporaryDirectory(prefix="geodaten_vrt_") as temporary:
         vrt = Path(temporary) / "mosaic.vrt"
         build_vrt(sources, vrt, band=band, env=env, cancel=cancel)
@@ -470,6 +478,7 @@ def mosaic_to_cog(
             vrt,
             destination,
             bbox=bbox,
+            shape=shape,
             metadata=metadata,
             nodata=nodata,
             env=env,

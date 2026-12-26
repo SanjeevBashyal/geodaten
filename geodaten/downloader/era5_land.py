@@ -27,6 +27,7 @@ from geodaten.common.models import (
     VariableSpec,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent
+from geodaten.common.resume import restore_raster, save_checkpoint
 from geodaten.common.spatial import intersecting_cell_indices
 from geodaten.downloader.arco import open_arco_dataset, resolve_cds_api_key
 from geodaten.downloader.base import Provider
@@ -591,55 +592,57 @@ class Era5LandProvider(Provider):
                                 total=total,
                             )
                         )
-                        try:
-                            data = self._read_block(
-                                dataset[name],
-                                _contiguous_indexer(time_indices),
-                                selection.latitude_indices,
-                                selection.longitude_parts,
-                            )
-                        except Exception as exc:
-                            raise DownloadError(
-                                f"Could not read ERA5-Land {name} for {first}..{last}"
-                            ) from exc
                         expected_shape = (
                             block.size,
                             selection.latitudes.size,
                             selection.longitudes.size,
                         )
-                        if data.shape != expected_shape:
-                            raise OutputError(
-                                f"ERA5-Land {name} returned shape {data.shape}; expected {expected_shape}"
-                            )
                         path = workspace / (
                             f"{safe_component(name)}_{safe_component(first)}_"
                             f"{safe_component(last)}.tif"
                         )
-                        with rasterio.open(
-                            path,
-                            "w",
-                            driver="GTiff",
-                            width=expected_shape[2],
-                            height=expected_shape[1],
-                            count=expected_shape[0],
-                            dtype="float32",
-                            crs="EPSG:4326",
-                            transform=transform,
-                            nodata=NODATA,
-                            tiled=True,
-                            blockxsize=256,
-                            blockysize=256,
-                            compress="deflate",
-                            predictor=3,
-                            bigtiff="IF_SAFER",
-                        ) as target:
-                            for band in range(block.size):
-                                cancel.check()
-                                layer = np.where(
-                                    np.isfinite(data[band]), data[band], NODATA
-                                ).astype("float32", copy=False)
-                                target.write(np.flipud(layer), band + 1)
-                        del data
+                        if not restore_raster(path, expected_shape):
+                            try:
+                                data = self._read_block(
+                                    dataset[name],
+                                    _contiguous_indexer(time_indices),
+                                    selection.latitude_indices,
+                                    selection.longitude_parts,
+                                )
+                            except Exception as exc:
+                                raise DownloadError(
+                                    f"Could not read ERA5-Land {name} for {first}..{last}"
+                                ) from exc
+                            if data.shape != expected_shape:
+                                raise OutputError(
+                                    f"ERA5-Land {name} returned shape {data.shape}; expected {expected_shape}"
+                                )
+                            with rasterio.open(
+                                path,
+                                "w",
+                                driver="GTiff",
+                                width=expected_shape[2],
+                                height=expected_shape[1],
+                                count=expected_shape[0],
+                                dtype="float32",
+                                crs="EPSG:4326",
+                                transform=transform,
+                                nodata=NODATA,
+                                tiled=True,
+                                blockxsize=256,
+                                blockysize=256,
+                                compress="deflate",
+                                predictor=3,
+                                bigtiff="IF_SAFER",
+                            ) as target:
+                                for band in range(block.size):
+                                    cancel.check()
+                                    layer = np.where(
+                                        np.isfinite(data[band]), data[band], NODATA
+                                    ).astype("float32", copy=False)
+                                    target.write(np.flipud(layer), band + 1)
+                            del data
+                            save_checkpoint(path)
                         try:
                             yield RasterBlock(
                                 variable=name,

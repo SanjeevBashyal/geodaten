@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import tempfile
+import shutil
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -601,10 +601,9 @@ class ImageryProvider(Provider):
                         "scenes": " ".join(scenes),
                         "scene_count": len(scenes),
                     }
-                    with tempfile.TemporaryDirectory(
-                        prefix="slice_", dir=slice_dir
-                    ) as temporary:
-                        staging = Path(temporary)
+                    staging = slice_dir / f"{day.isoformat()}_{safe_component(variable)}"
+                    staging.mkdir()
+                    try:
                         if band.stack:
                             source = self._compose(
                                 staging,
@@ -652,6 +651,8 @@ class ImageryProvider(Provider):
                                 "references": f"{STAC_URL}/collections/{self.collection}",
                             },
                         )
+                    finally:
+                        shutil.rmtree(staging)
         finally:
             session.close()
         if not produced:

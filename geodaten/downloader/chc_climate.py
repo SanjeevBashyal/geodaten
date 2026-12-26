@@ -27,6 +27,7 @@ from geodaten.common.models import (
     VariableSpec,
 )
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent
+from geodaten.common.resume import restore_raster, save_checkpoint
 from geodaten.common.spatial import intersecting_cell_indices
 from geodaten.downloader.base import Provider, require_module
 
@@ -339,60 +340,62 @@ class ChcProvider(Provider):
                             f"Reading {self.spec.title} {variable} {first}..{last}",
                         )
                     )
-                    try:
-                        data = np.asanyarray(
-                            source.isel(
-                                time=time_indices,
-                                lat=selection.latitude_indices,
-                                lon=selection.longitude_indices,
-                            ).values
-                        )
-                        if np.ma.isMaskedArray(data):
-                            data = data.filled(np.nan)
-                        data = np.asarray(data, dtype="float32")
-                    except Exception as exc:
-                        raise DownloadError(
-                            f"Could not read {self.spec.title} {variable} for {first}..{last}"
-                        ) from exc
                     expected_shape = (
                         block.size,
                         selection.latitudes.size,
                         selection.longitudes.size,
                     )
-                    if data.shape != expected_shape:
-                        raise OutputError(
-                            f"{self.spec.title} returned shape {data.shape}; "
-                            f"expected {expected_shape}"
-                        )
                     path = workspace / (
                         f"{safe_component(variable)}_{safe_component(first)}_"
                         f"{safe_component(last)}.tif"
                     )
-                    with rasterio.open(
-                        path,
-                        "w",
-                        driver="GTiff",
-                        width=expected_shape[2],
-                        height=expected_shape[1],
-                        count=expected_shape[0],
-                        dtype="float32",
-                        crs="EPSG:4326",
-                        transform=transform,
-                        nodata=NODATA,
-                        tiled=True,
-                        blockxsize=256,
-                        blockysize=256,
-                        compress="deflate",
-                        predictor=3,
-                        bigtiff="IF_SAFER",
-                    ) as target:
-                        for band, layer in enumerate(data, 1):
-                            cancel.check()
-                            target.write(
-                                np.flipud(np.where(np.isfinite(layer), layer, NODATA)),
-                                band,
+                    if not restore_raster(path, expected_shape):
+                        try:
+                            data = np.asanyarray(
+                                source.isel(
+                                    time=time_indices,
+                                    lat=selection.latitude_indices,
+                                    lon=selection.longitude_indices,
+                                ).values
                             )
-                    del data
+                            if np.ma.isMaskedArray(data):
+                                data = data.filled(np.nan)
+                            data = np.asarray(data, dtype="float32")
+                        except Exception as exc:
+                            raise DownloadError(
+                                f"Could not read {self.spec.title} {variable} for {first}..{last}"
+                            ) from exc
+                        if data.shape != expected_shape:
+                            raise OutputError(
+                                f"{self.spec.title} returned shape {data.shape}; "
+                                f"expected {expected_shape}"
+                            )
+                        with rasterio.open(
+                            path,
+                            "w",
+                            driver="GTiff",
+                            width=expected_shape[2],
+                            height=expected_shape[1],
+                            count=expected_shape[0],
+                            dtype="float32",
+                            crs="EPSG:4326",
+                            transform=transform,
+                            nodata=NODATA,
+                            tiled=True,
+                            blockxsize=256,
+                            blockysize=256,
+                            compress="deflate",
+                            predictor=3,
+                            bigtiff="IF_SAFER",
+                        ) as target:
+                            for band, layer in enumerate(data, 1):
+                                cancel.check()
+                                target.write(
+                                    np.flipud(np.where(np.isfinite(layer), layer, NODATA)),
+                                    band,
+                                )
+                        del data
+                        save_checkpoint(path)
                     try:
                         yield RasterBlock(
                             variable=variable,

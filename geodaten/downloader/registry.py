@@ -13,6 +13,7 @@ _BUILTINS: dict[str, tuple[str, str]] = {
     "soilgrids": ("geodaten.downloader.soilgrids", "SoilGridsProvider"),
     "srtm": ("geodaten.downloader.srtm", "SrtmProvider"),
     "hydrosheds": ("geodaten.downloader.hydrosheds", "HydroShedsProvider"),
+    "merit_hydro": ("geodaten.downloader.merit_hydro", "MeritHydroProvider"),
     "esa_worldcover": ("geodaten.downloader.esa_worldcover", "EsaWorldCoverProvider"),
     "glc_fcs30d": ("geodaten.downloader.glc_fcs30d", "GlcFcs30dProvider"),
     "glim": ("geodaten.downloader.glim", "GlimProvider"),

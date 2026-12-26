@@ -48,6 +48,27 @@ def test_state_path_prefers_the_user_config_directory(monkeypatch, tmp_path: Pat
     assert state_path() == tmp_path / "elsewhere.json"
 
 
+def test_merit_credentials_are_masked_and_never_saved(gui: Path) -> None:
+    from qtpy.QtWidgets import QLineEdit
+
+    window = _window()
+    try:
+        window.comboBox_datasetGroup.setCurrentText("Terrain")
+        window.datasetCombo.setCurrentIndex(window.datasetCombo.findData("merit_hydro"))
+        window.variable_inputs["dem"].setChecked(True)
+        window.lineEdit_longitudeExtent.setText("85, 87")
+        window.lineEdit_latitudeExtent.setText("26, 28")
+        for field in window.credential_inputs.values():
+            assert field.echoMode() == QLineEdit.Password
+            field.setText("fixture-credential")
+        assert window._request().credentials["dem_password"] == "fixture-credential"
+        window.save_state()
+        assert "fixture-credential" not in gui.read_text()
+        assert "merit_hydro" not in json.loads(gui.read_text())["credentials"]
+    finally:
+        window.close()
+
+
 def test_nex_global_fallback_is_an_explicit_unchecked_option(gui: Path) -> None:
     from qtpy.QtWidgets import QCheckBox
 

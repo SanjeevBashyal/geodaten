@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
+from hashlib import sha256
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -439,6 +441,9 @@ class CopernicusLaiProvider(Provider):
             dataset=self.spec.id,
             period_count=len(selected),
             slice_count=len(selected) * len(request.variables),
+            source_identity="cdse:" + sha256(json.dumps([
+                (item.product_id, item.modification_date.isoformat()) for item in selected
+            ]).encode()).hexdigest(),
             # Catalogue size is for every global layer. Range-request transfer
             # depends on the spatial window and is intentionally not guessed.
             estimated_bytes=None,

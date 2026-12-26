@@ -19,6 +19,7 @@ Credentials are always supplied by the user through environment variables, an SD
 | `soilgrids` | ISRIC SoilGrids | `tif`, `netcdf` | Public |
 | `srtm` | NASA SRTMGL1 v3 via OpenTopography | `tif`, `netcdf` | Public object storage |
 | `hydrosheds` | HydroSHEDS v1.1 core terrain | `tif`, `netcdf` | Public download |
+| `merit_hydro` | MERIT Hydro and MERIT DEM | `tif`, `netcdf` | User Dropbox token and registered share password(s) |
 | `esa_worldcover` | ESA WorldCover 2021 v200 | `tif`, `netcdf` | Public COG tiles |
 | `glc_fcs30d` | GLC_FCS30D v2 land cover | `tif`, `netcdf` | Public Zenodo archive |
 | `glim` | GLiM v1.1 global lithological map | `shp` | Public download |
@@ -87,6 +88,12 @@ geodaten download modis_lai \
 ```
 
 ERA5-Land reads the caller's own CDS token from `CDSAPI_KEY`, `~/.cdsapirc`, a masked prompt, or `credentials={"cds_api_key": "..."}` in Python. Accept the ERA5-Land licence in the CDS before access. Its `hours` option selects UTC hours and `chunking=auto|geo|time` controls the ARCO layout. `auto` compares the requested fractions of the global grid and time axis: localized long requests use annual geo-chunked reads, while broad short requests use monthly time-chunked reads. Every block remains capped at 512 MiB decoded. The ARCO precipitation and radiation values are already hourly de-accumulated and are written without another conversion.
+
+**Terrain → MERIT Hydro and DEM** downloads static 3 arc-second data (60°S–90°N). `dem` is the [original MERIT DEM](https://global-hydrodynamics.github.io/MERIT_DEM/); `elv` is hydrologically adjusted elevation from [MERIT Hydro](https://global-hydrodynamics.github.io/MERIT_Hydro/), alongside `dir`, `upa`, `upg`, `wth` and `hnd`. Register for access to the relevant share(s), then provide your own `DROPBOX_ACCESS_TOKEN` (Dropbox app scopes `files.metadata.read` and `sharing.read`), plus `MERIT_DEM_PASSWORD` for `dem` and/or `MERIT_HYDRO_PASSWORD` for Hydro layers. Secrets can also be entered in the masked credentials fields; these fields are never saved in GUI state. Planning lists files without downloading them. A small extent may still require an entire overlapping 30° archive when Dropbox does not publish separate tiles. Geodaten extracts only intersecting rasters and writes one TIFF per layer or one NetCDF. Split antimeridian extents into two requests.
+
+```bash
+geodaten download merit_hydro --bbox 85 26 87 28 -v dem -v dir --format netcdf
+```
 
 CHIRPS and CHIRTS-ERA5 require no account or API key. Planning resolves each public Zarr mirror's current immutable commit, which is reused for the matching download and recorded in the manifest. CHIRPS exposes `pr`; CHIRTS-ERA5 exposes `tasmax` and `tasmin`.
 
@@ -166,7 +173,11 @@ A small credential-free `.request.json` identity record is reserved before writi
 
 Keep `.request.json` with the outputs when copying or backing them up; missing or invalid identity records cause a new directory to be allocated, leaving existing files untouched.
 
-Raster transfers and conversions use streaming I/O and GDAL virtual rasters. NetCDF data are compressed and appended in bounded raster windows, so memory use is based on a processing block rather than the complete spatial/temporal cube. ERA5-Land, CHIRPS, and CHIRTS-ERA5 fetch one variable and spatial subset per calendar-month block. The NetCDF writer appends that whole block in one pass, while TIFF output expands its bands into the required time slices; exceptionally large extents are split below a 512 MiB decoded-data ceiling. `--cache` selects a staging location; SRTM, HydroSHEDS, and MODIS reuse validated source tiles or assets, while request scratch data and incomplete NetCDF files are deliberately removed. A retry reuses an exact, validated complete TIFF set without restaging provider data. Without `--overwrite`, a partial TIFF retry may repeat provider staging but never overwrites already validated completed slices. Source services may still impose request-size, rate, date-range, account, or beta-service limits, so use `plan` before large jobs.
+Raster transfers and conversions use streaming I/O and GDAL virtual rasters. NetCDF data are compressed and appended in bounded raster windows, so memory use stays bounded by the processing block. Source services may still impose request-size, rate, date-range, account, or beta-service limits, so use `plan` before large jobs.
+
+To **resume**, rerun the same request with the same cache and without `--overwrite`. All providers reuse completed download units at their natural boundaries (files, tiles, archive members, annual subsets, Zarr blocks or scene mosaics). Ordinary HTTP file transfers also continue interrupted bodies when the server returns a matching byte range and a strong ETag or verified revision. Otherwise only the interrupted unit is fetched again. Discovery may still run, and unversioned `latest` requests refresh without reusing request-scoped checkpoints; use explicit dates for those sources.
+
+Validated TIFFs and complete outputs are reused. An unfinished NetCDF is rebuilt from cached units and is never published in an incomplete state. Keep the cache until the request succeeds: checkpoints may use substantial disk space and are removed after successful output. Reusable source files such as MERIT archives remain cached. Use `--cache` to choose another cache location.
 
 A `shp` request writes the whole `.shp`/`.shx`/`.dbf`/`.prj`/`.cpg` set for each layer, all of which are listed in the manifest; the set is built beside the target and moved in together, and a retry reuses a validated complete set without restaging. Vector sources that ship as one large archive are cropped locally, so the source is cached below `--cache` and reused by later extents; `geodaten info glim` documents the options that relocate, reuse, or discard it.
 

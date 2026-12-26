@@ -11,6 +11,7 @@ from geodaten.common.io import cache_root
 from geodaten.common.manifest import write_manifest
 from geodaten.common.models import DownloadPlan, DownloadRequest, DownloadResult
 from geodaten.common.progress import CancellationToken, ProgressCallback, ProgressEvent, null_progress
+from geodaten.common.resume import resume_scope
 from geodaten.common.writers import (
     NetCDFWriter,
     ShapefileWriter,
@@ -88,10 +89,13 @@ class DownloadService:
                     prefix=f"{request.dataset}_", dir=staging_root
                 ) as temporary:
                     workspace = Path(temporary)
-                    for item in provider.slices(request, workspace, report, token):
-                        token.check()
-                        writer.write(item)
-            outputs = writer.close()
+                    with resume_scope(request, plan.source_identity, workspace):
+                        for item in provider.slices(request, workspace, report, token):
+                            token.check()
+                            writer.write(item)
+                        outputs = writer.close()
+            else:
+                outputs = writer.close()
         except BaseException:
             writer.abort()
             raise
