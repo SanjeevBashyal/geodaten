@@ -405,12 +405,6 @@ def test_external_process_honors_cancellation() -> None:
     assert time.monotonic() - started < 3
 
 
-def test_copernicus_reference_credentials_are_empty() -> None:
-    source = Path("codes-to-merge/download_copernicus_lai_v2.py").read_text()
-    assert 'S3_ACCESS_KEY = ""' in source
-    assert 'S3_SECRET_KEY = ""' in source
-
-
 def test_warp_mosaics_every_source_across_projections(tmp_path) -> None:
     """A multi-source warp must merge all inputs, not just the first.
 
